@@ -14,79 +14,60 @@ permissions:
   contents: read
 
 jobs:
-  android-build:
-    name: Build MARKET AI Android APK
+  build:
+    name: Build MARKET AI APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download project
+      - name: Checkout source
         uses: actions/checkout@v4
         with:
           ref: market-ai-release
 
-      - name: Install Java 17
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
 
-      - name: Locate Android SDK
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Install Android SDK packages
         shell: bash
         run: |
           set -e
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
-          if [ -z "$SDK" ]; then
-            echo "Android SDK not found on runner"
-            exit 1
-          fi
-          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           SDKMANAGER=$(find "$SDK/cmdline-tools" -type f -name sdkmanager | head -n 1)
           if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager not found"
+            echo "Android SDK manager not found"
             exit 1
           fi
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          echo "Android SDK found: $SDK"
-
-      - name: Install Android packages
-        shell: bash
-        run: |
-          set -e
           "$SDKMANAGER" --install "platform-tools"
           "$SDKMANAGER" --install "platforms;android-35"
           "$SDKMANAGER" --install "build-tools;35.0.0"
+          yes | "$SDKMANAGER" --licenses || true
 
-      - name: Accept Android licenses
-        shell: bash
+      - name: Check Android project
         run: |
-          set +o pipefail
-          yes | "$SDKMANAGER" --licenses
-
-      - name: Check project files
-        shell: bash
-        run: |
-          test -f android/gradlew
+          test -d android
           test -f android/app/build.gradle.kts
           test -f android/app/src/main/AndroidManifest.xml
+          test -f android/settings.gradle.kts -o -f android/settings.gradle
+          echo "Android project files found"
 
-      - name: Build Debug APK
+      - name: Build APK
         working-directory: android
-        shell: bash
         run: |
-          chmod +x gradlew
-          ./gradlew --no-daemon clean assembleDebug
+          gradle --no-daemon clean assembleDebug
 
       - name: Verify APK
-        shell: bash
         run: |
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK" ]; then
-            echo "APK file was not generated"
-            exit 1
-          fi
-          echo "APK successfully generated"
+          test -f "$APK"
+          echo "APK build successful"
           ls -lh "$APK"
           sha256sum "$APK"
 
