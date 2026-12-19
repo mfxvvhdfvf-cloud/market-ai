@@ -27,7 +27,6 @@ jobs:
           token: ${{ secrets.MARKET_AI_TOKEN }}
 
       - name: Verify and extract ZIP
-        shell: bash
         run: |
           python - <<'PY'
           import hashlib
@@ -107,8 +106,9 @@ jobs:
           print("ZIP verified and extracted successfully")
           PY
 
-      - name: Create or update release branch
-        shell: bash
+      - name: Publish release branch
+        env:
+          MARKET_AI_TOKEN: ${{ secrets.MARKET_AI_TOKEN }}
         run: |
           set -e
 
@@ -136,7 +136,10 @@ jobs:
             git commit -m "Import verified MARKET AI source"
           fi
 
-          git push origin HEAD:market-ai-release
+          AUTH=$(printf 'x-access-token:%s' "$MARKET_AI_TOKEN" | base64 -w0)
+
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" \
+            push origin HEAD:market-ai-release
 
   backend-test:
     name: Backend tests
@@ -151,15 +154,17 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
 
       - name: Install dependencies
         run: |
+          python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
           pip install pytest
 
       - name: Run tests
-        run: pytest -q backend
+        run: |
+          PYTHONPATH=backend python -m pytest -q backend/tests
 
   web-build:
     name: Web production build
@@ -200,7 +205,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
 
       - name: Build APK
         working-directory: android
