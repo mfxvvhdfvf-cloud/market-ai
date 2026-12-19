@@ -14,14 +14,27 @@ android {
         targetSdk = 35
         versionCode = (project.findProperty("VERSION_CODE") as String?)?.toInt() ?: 1
         versionName = project.findProperty("VERSION_NAME") as String? ?: "0.2.0"
+
         val apiBaseUrl = (project.findProperty("API_BASE_URL") as String?)
             ?: "https://market-ai-api.onrender.com/"
+
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+    }
+
+    // توحيد Java و Kotlin على الإصدار 17
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
     }
 
     signingConfigs {
         create("release") {
             val storePath = System.getenv("MARKET_AI_KEYSTORE_PATH")
+
             if (!storePath.isNullOrBlank()) {
                 storeFile = file(storePath)
                 storePassword = System.getenv("MARKET_AI_KEYSTORE_PASSWORD")
@@ -34,7 +47,11 @@ android {
     buildTypes {
         getByName("release") {
             val storePath = System.getenv("MARKET_AI_KEYSTORE_PATH")
-            if (!storePath.isNullOrBlank()) signingConfig = signingConfigs.getByName("release")
+
+            if (!storePath.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+
             isMinifyEnabled = false
         }
     }
@@ -53,5 +70,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
