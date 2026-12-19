@@ -1,44 +1,71 @@
 
-  android-build:
-    name: Android APK build
-    needs: import
+name: MARKET AI Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - market-ai-release
+    paths:
+      - android/**
+      - .github/workflows/android-apk.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build MARKET AI APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout release
+      - name: Checkout source
         uses: actions/checkout@v4
         with:
           ref: market-ai-release
-          token: ${{ secrets.MARKET_AI_TOKEN }}
 
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
 
-      - name: Set up Android SDK
+      - name: Install Android command line tools
         uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: "latest"
 
-      - name: Install Android SDK packages
+      - name: Install required Android SDK
+        shell: bash
         run: |
+          set -e
           sdkmanager --install "platform-tools"
           sdkmanager --install "platforms;android-35"
           sdkmanager --install "build-tools;35.0.0"
+          yes | sdkmanager --licenses || true
 
-      - name: Accept Android licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Build APK
+      - name: Check Android project
         working-directory: android
         run: |
+          test -f gradlew
+          test -f app/build.gradle.kts
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          ./gradlew --no-daemon clean assembleDebug
+
+      - name: Verify APK
+        run: |
+          test -f android/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: market-ai-android-debug
+          name: MARKET-AI-Android-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
