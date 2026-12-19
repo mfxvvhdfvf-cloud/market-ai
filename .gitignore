@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+*.db
+node_modules/
+.next/
+build/
+.gradle/
+.idea/
+.env.*
+!.env.example
+!web/.env.local.example
+*.apk
+*.aab
+local.properties
+.DS_Store
+
+# Android signing material
+*.jks
+*.keystore

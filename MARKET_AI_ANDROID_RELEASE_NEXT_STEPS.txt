@@ -1,0 +1,17 @@
+MARKET AI - Android build and deployment status (2026-12-19)
+
+Android source was extended to include a bilingual authentication and workspace flow, business list/create, password-reset request and AI content generation through the existing FastAPI endpoints. The module Gradle plugin declarations were fixed.
+
+A real Debug APK has NOT been built or tested. This environment has no Gradle installation, Android SDK, adb or emulator, and cannot download build dependencies. GitHub Actions is configured to install JDK 17, Gradle 8.10.2 and Android SDK 35, then build and upload the Debug APK artifact after the source is pushed to market-ai-release.
+
+The API URL currently targets the planned Render hostname https://market-ai-api.onrender.com/. That host is not live yet because the MARKET AI API service has not been deployed. Do not describe the Android client as production-connected until /health and authenticated API flows pass against the deployed service.
+
+For a signed Release APK, create and retain a private keystore on a trusted machine. Never send it in chat or commit it. Configure GitHub Actions secrets:
+- MARKET_AI_KEYSTORE_BASE64
+- MARKET_AI_KEYSTORE_PASSWORD
+- MARKET_AI_KEY_ALIAS
+- MARKET_AI_KEY_PASSWORD
+
+Enable the signed Release job with repository Actions variable MARKET_AI_RELEASE_ENABLED=true. Debug builds do not require signing secrets.
+
+Required external step: upload the final package to mfxvvhdfvf-cloud/market-ai on branch market-ai-release. The connected GitHub write tool previously returned 403, so this session cannot push the local source or trigger the workflow through that integration. No branch creation attempt is being repeated.
