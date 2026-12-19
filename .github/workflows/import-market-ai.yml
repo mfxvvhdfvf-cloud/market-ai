@@ -24,6 +24,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          token: ${{ secrets.MARKET_AI_TOKEN }}
 
       - name: Verify and extract ZIP
         shell: bash
@@ -146,6 +147,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: market-ai-release
+          token: ${{ secrets.MARKET_AI_TOKEN }}
 
       - uses: actions/setup-python@v5
         with:
@@ -168,6 +170,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: market-ai-release
+          token: ${{ secrets.MARKET_AI_TOKEN }}
 
       - uses: actions/setup-node@v4
         with:
@@ -190,6 +193,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: market-ai-release
+          token: ${{ secrets.MARKET_AI_TOKEN }}
 
       - uses: actions/setup-java@v4
         with:
