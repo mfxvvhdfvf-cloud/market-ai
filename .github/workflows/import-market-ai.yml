@@ -30,10 +30,10 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle
+      - name: Set up Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
+          gradle-version: "8.10.2"
 
       - name: Install Android SDK packages
         shell: bash
@@ -41,10 +41,7 @@ jobs:
           set -e
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           SDKMANAGER=$(find "$SDK/cmdline-tools" -type f -name sdkmanager | head -n 1)
-          if [ -z "$SDKMANAGER" ]; then
-            echo "Android SDK manager not found"
-            exit 1
-          fi
+          test -n "$SDKMANAGER"
           "$SDKMANAGER" --install "platform-tools"
           "$SDKMANAGER" --install "platforms;android-35"
           "$SDKMANAGER" --install "build-tools;35.0.0"
@@ -56,7 +53,6 @@ jobs:
           test -f android/app/build.gradle.kts
           test -f android/app/src/main/AndroidManifest.xml
           test -f android/settings.gradle.kts -o -f android/settings.gradle
-          echo "Android project files found"
 
       - name: Build APK
         working-directory: android
@@ -67,7 +63,6 @@ jobs:
         run: |
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
           test -f "$APK"
-          echo "APK build successful"
           ls -lh "$APK"
           sha256sum "$APK"
 
