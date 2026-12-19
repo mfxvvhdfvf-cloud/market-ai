@@ -1,5 +1,5 @@
 
-name: MARKET AI Android APK
+name: MARKET AI - Android APK Build
 
 on:
   workflow_dispatch:
@@ -14,58 +14,86 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build MARKET AI APK
+  android-build:
+    name: Build MARKET AI Android APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout source
+      - name: Download project
         uses: actions/checkout@v4
         with:
           ref: market-ai-release
 
-      - name: Set up Java
+      - name: Install Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
           cache: gradle
 
-      - name: Install Android command line tools
-        uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: "latest"
-
-      - name: Install required Android SDK
+      - name: Locate Android SDK
         shell: bash
         run: |
           set -e
-          sdkmanager --install "platform-tools"
-          sdkmanager --install "platforms;android-35"
-          sdkmanager --install "build-tools;35.0.0"
-          yes | sdkmanager --licenses || true
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          if [ -z "$SDK" ]; then
+            echo "Android SDK not found on runner"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          SDKMANAGER=$(find "$SDK/cmdline-tools" -type f -name sdkmanager | head -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found"
+            exit 1
+          fi
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "Android SDK found: $SDK"
 
-      - name: Check Android project
-        working-directory: android
+      - name: Install Android packages
+        shell: bash
         run: |
-          test -f gradlew
-          test -f app/build.gradle.kts
-          chmod +x gradlew
+          set -e
+          "$SDKMANAGER" --install "platform-tools"
+          "$SDKMANAGER" --install "platforms;android-35"
+          "$SDKMANAGER" --install "build-tools;35.0.0"
+
+      - name: Accept Android licenses
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses
+
+      - name: Check project files
+        shell: bash
+        run: |
+          test -f android/gradlew
+          test -f android/app/build.gradle.kts
+          test -f android/app/src/main/AndroidManifest.xml
 
       - name: Build Debug APK
         working-directory: android
+        shell: bash
         run: |
+          chmod +x gradlew
           ./gradlew --no-daemon clean assembleDebug
 
       - name: Verify APK
+        shell: bash
         run: |
-          test -f android/app/build/outputs/apk/debug/app-debug.apk
-          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "APK file was not generated"
+            exit 1
+          fi
+          echo "APK successfully generated"
+          ls -lh "$APK"
+          sha256sum "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MARKET-AI-Android-APK
+          name: MARKET-AI-ANDROID-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
