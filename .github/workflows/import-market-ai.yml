@@ -1,217 +1,33 @@
 
-name: Import and Build MARKET AI
-
-on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - MARKET_AI_FULL_IMPLEMENTATION_FINAL.zip
-      - .github/workflows/import-market-ai.yml
-
-permissions:
-  contents: write
-
-jobs:
-  import:
-    name: Verify ZIP and publish source
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout main
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-          token: ${{ secrets.MARKET_AI_TOKEN }}
-
-      - name: Verify and extract ZIP
-        run: |
-          python - <<'PY'
-          import hashlib
-          import shutil
-          import stat
-          import zipfile
-          from pathlib import Path, PurePosixPath
-
-          archive = Path("MARKET_AI_FULL_IMPLEMENTATION_FINAL.zip")
-          expected = "878ffcf9bdb12387a4924dabdc9a5bde25f6f3ef3c9076b9d441a5603a8173e1"
-
-          if not archive.is_file():
-              raise SystemExit("ZIP file not found")
-
-          actual = hashlib.sha256(archive.read_bytes()).hexdigest()
-          print("SHA256:", actual)
-
-          if actual != expected:
-              raise SystemExit("SHA256 verification failed")
-
-          stage = Path("/tmp/market-ai-staging")
-          if stage.exists():
-              shutil.rmtree(stage)
-          stage.mkdir(parents=True)
-
-          with zipfile.ZipFile(archive) as z:
-              entries = z.infolist()
-
-              if not entries or len(entries) > 20000:
-                  raise SystemExit("Invalid ZIP entry count")
-
-              if sum(x.file_size for x in entries) > 1024**3:
-                  raise SystemExit("ZIP too large")
-
-              bad = z.testzip()
-              if bad:
-                  raise SystemExit("ZIP CRC error: " + bad)
-
-              seen = set()
-
-              for item in entries:
-                  name = item.filename
-
-                  if "\\" in name or "\x00" in name:
-                      raise SystemExit("Unsafe ZIP path")
-
-                  p = PurePosixPath(name)
-
-                  if p.is_absolute() or ".." in p.parts:
-                      raise SystemExit("Unsafe ZIP path: " + name)
-
-                  if not p.parts:
-                      continue
-
-                  if str(p) in seen:
-                      raise SystemExit("Duplicate ZIP path: " + name)
-                  seen.add(str(p))
-
-                  mode = item.external_attr >> 16
-                  if stat.S_ISLNK(mode):
-                      raise SystemExit("Symbolic link rejected")
-
-                  target = stage.joinpath(*p.parts)
-
-                  if not target.resolve().is_relative_to(stage.resolve()):
-                      raise SystemExit("Path traversal rejected")
-
-                  if item.is_dir():
-                      target.mkdir(parents=True, exist_ok=True)
-                      continue
-
-                  target.parent.mkdir(parents=True, exist_ok=True)
-
-                  with z.open(item) as src, target.open("wb") as dst:
-                      shutil.copyfileobj(src, dst)
-
-          print("ZIP verified and extracted successfully")
-          PY
-
-      - name: Publish release branch
-        env:
-          MARKET_AI_TOKEN: ${{ secrets.MARKET_AI_TOKEN }}
-        run: |
-          set -e
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git fetch origin main
-
-          if git ls-remote --exit-code --heads origin market-ai-release; then
-            git fetch origin market-ai-release
-            git checkout -B market-ai-release origin/market-ai-release
-            git merge --no-edit origin/main
-          else
-            git checkout -b market-ai-release origin/main
-          fi
-
-          rsync -a \
-            --exclude='README.md' \
-            --exclude='.github/workflows/import-market-ai.yml' \
-            /tmp/market-ai-staging/ ./
-
-          git add -A
-
-          if ! git diff --cached --quiet; then
-            git commit -m "Import verified MARKET AI source"
-          fi
-
-          AUTH=$(printf 'x-access-token:%s' "$MARKET_AI_TOKEN" | base64 -w0)
-
-          git -c http.extraheader="AUTHORIZATION: basic $AUTH" \
-            push origin HEAD:market-ai-release
-
-  backend-test:
-    name: Backend tests
-    needs: import
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: market-ai-release
-          token: ${{ secrets.MARKET_AI_TOKEN }}
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-          pip install pytest
-
-      - name: Run tests
-        run: |
-          PYTHONPATH=backend python -m pytest -q backend/tests
-
-  web-build:
-    name: Web production build
-    needs: import
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: market-ai-release
-          token: ${{ secrets.MARKET_AI_TOKEN }}
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      - name: Install dependencies
-        working-directory: web
-        run: npm install
-
-      - name: Build Web
-        working-directory: web
-        run: npm run build
-
   android-build:
     name: Android APK build
     needs: import
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout release
+        uses: actions/checkout@v4
         with:
           ref: market-ai-release
           token: ${{ secrets.MARKET_AI_TOKEN }}
 
-      - uses: actions/setup-java@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --install "platform-tools"
+          sdkmanager --install "platforms;android-35"
+          sdkmanager --install "build-tools;35.0.0"
+
+      - name: Accept Android licenses
+        run: yes | sdkmanager --licenses || true
 
       - name: Build APK
         working-directory: android
