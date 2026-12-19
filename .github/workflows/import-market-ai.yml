@@ -7,8 +7,8 @@ on:
     branches:
       - market-ai-release
     paths:
-      - android/**
-      - .github/workflows/android-apk.yml
+      - 'android/**'
+      - '.github/workflows/import-market-ai.yml'
 
 permissions:
   contents: read
@@ -28,14 +28,14 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
       - name: Set up Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.10.2"
+          gradle-version: '8.10.2'
 
-      - name: Install Android SDK packages
+      - name: Install Android SDK
         shell: bash
         run: |
           set -e
@@ -48,16 +48,40 @@ jobs:
           yes | "$SDKMANAGER" --licenses || true
 
       - name: Check Android project
+        shell: bash
         run: |
+          set -e
           test -d android
-          test -f android/app/build.gradle.kts
           test -f android/app/src/main/AndroidManifest.xml
-          test -f android/settings.gradle.kts -o -f android/settings.gradle
+          test -f android/app/build.gradle.kts || test -f android/app/build.gradle
+          test -f android/settings.gradle.kts || test -f android/settings.gradle
+
+      - name: Configure Java and Kotlin JVM 17
+        shell: bash
+        run: |
+          cat > /tmp/market-ai-jvm.gradle <<'EOF'
+          allprojects {
+              tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
+                  sourceCompatibility = '17'
+                  targetCompatibility = '17'
+              }
+
+              tasks.configureEach {
+                  if (name.startsWith('compile') &&
+                      name.endsWith('Kotlin') &&
+                      hasProperty('kotlinOptions')) {
+                      kotlinOptions.jvmTarget = '17'
+                  }
+              }
+          }
+          EOF
 
       - name: Build APK
         working-directory: android
         run: |
-          gradle --no-daemon clean assembleDebug
+          gradle --no-daemon \
+            --init-script /tmp/market-ai-jvm.gradle \
+            clean assembleDebug
 
       - name: Verify APK
         run: |
