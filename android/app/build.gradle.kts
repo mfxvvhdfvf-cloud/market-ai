@@ -19,13 +19,10 @@ import java.net.URL
 import java.net.UnknownHostException
 import kotlin.concurrent.thread
 
-// ───────────────────────── الشبكة ─────────────────────────
-
 object Api {
     const val BASE_URL = "https://market-ai-5vid.onrender.com"
     private const val TIMEOUT_MS = 60_000
 
-    /** يرجع (رمز الاستجابة، النص). */
     private fun request(path: String): Pair<Int, String> {
         val url = URL(BASE_URL.trimEnd('/') + "/" + path.trimStart('/'))
         val conn = url.openConnection() as HttpURLConnection
@@ -42,7 +39,6 @@ object Api {
         }
     }
 
-    /** يصحّي السيرفر (Render المجاني ينام). أي رد يعني أنه صحى. */
     fun wakeUp(maxAttempts: Int = 6, onAttempt: (Int) -> Unit): Boolean {
         for (i in 1..maxAttempts) {
             onAttempt(i)
@@ -56,7 +52,6 @@ object Api {
         return false
     }
 
-    /** طلب GET مع إعادة محاولة تلقائية. */
     fun get(path: String, retries: Int = 3): String {
         var last: Exception? = null
         for (i in 1..retries) {
@@ -78,8 +73,6 @@ object Api {
         else -> e.message ?: "حدث خطأ غير متوقع."
     }
 }
-
-// ───────────────────────── النشاط ─────────────────────────
 
 class MainActivity : Activity() {
 
@@ -103,8 +96,6 @@ class MainActivity : Activity() {
         connect()
     }
 
-    // ───────────── الاتصال بالسيرفر ─────────────
-
     private fun connect() {
         showLoading(1)
         thread {
@@ -112,8 +103,6 @@ class MainActivity : Activity() {
             ui { if (awake) showHome() else showError() }
         }
     }
-
-    // ───────────── الشاشات ─────────────
 
     private fun showLoading(attempt: Int) {
         root.removeAllViews()
@@ -155,7 +144,6 @@ class MainActivity : Activity() {
             resultView.text = ""
             thread {
                 try {
-                    // غيّر "/" إلى مسار الـ API الحقيقي مثل "api/market"
                     val data = Api.get("/").take(1000)
                     ui { resultView.text = data }
                 } catch (e: Exception) {
@@ -175,8 +163,6 @@ class MainActivity : Activity() {
         root.addView(errorView)
         root.addView(ScrollView(this).apply { addView(resultView) })
     }
-
-    // ───────────── أدوات مساعدة ─────────────
 
     private fun ui(block: () -> Unit) {
         runOnUiThread { if (!isFinishing) block() }
