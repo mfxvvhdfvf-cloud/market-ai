@@ -6,7 +6,7 @@ plugins {
 }
 
 val marketApiUrl = providers.gradleProperty("API_BASE_URL")
-    .orElse("https://market-ai-api.onrender.com/")
+    .orElse("https://market-ai-5vid.onrender.com/")
     .get()
     .trim()
 
@@ -55,6 +55,19 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("MARKET_AI_KEYSTORE_PATH")
+
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("MARKET_AI_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("MARKET_AI_KEY_ALIAS")
+                keyPassword = System.getenv("MARKET_AI_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
@@ -62,10 +75,10 @@ android {
 
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
+
             proguardFiles(
-                getDefaultProguardFile(
-                    "proguard-android-optimize.txt"
-                ),
+                getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
