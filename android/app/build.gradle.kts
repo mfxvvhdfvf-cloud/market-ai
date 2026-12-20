@@ -16,8 +16,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,19 +54,17 @@ object Api {
         .retryOnConnectionFailure(true)
         .build()
 
-    /**
-     * يصحّي السيرفر (Render المجاني ينام). أي رد من السيرفر حتى لو 404 يعني أنه صحى.
-     * يرجع true إذا صحى، و false إذا فشلت كل المحاولات.
-     */
+    /** يصحّي السيرفر (Render المجاني ينام). أي رد من السيرفر يعني أنه صحى. */
     suspend fun wakeUp(
         maxAttempts: Int = 6,
         onAttempt: (Int) -> Unit = {}
     ): Boolean = withContext(Dispatchers.IO) {
-        repeat(maxAttempts) { index ->
+        for (index in 0 until maxAttempts) {
             onAttempt(index + 1)
             try {
                 val request = Request.Builder().url(baseUrl).get().build()
-                client.newCall(request).execute().use { return@withContext true }
+                client.newCall(request).execute().use { }
+                return@withContext true
             } catch (e: IOException) {
                 delay(3000L * (index + 1))
             }
@@ -77,7 +75,7 @@ object Api {
     /** طلب GET عام مع إعادة محاولة تلقائية. */
     suspend fun get(path: String, retries: Int = 3): String = withContext(Dispatchers.IO) {
         var lastError: IOException? = null
-        repeat(retries) { index ->
+        for (index in 0 until retries) {
             try {
                 val url = baseUrl + "/" + path.trimStart('/')
                 val request = Request.Builder().url(url).get().build()
@@ -220,12 +218,19 @@ fun HomeScreen() {
                     }
                 }
             }
-        ) { Text(if (loading) "جاري التحميل..." else "جلب البيانات") }
+        ) {
+            Text(if (loading) "جاري التحميل..." else "جلب البيانات")
+        }
 
         Spacer(Modifier.height(16.dp))
 
-        error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+        val currentError = error
+        if (currentError != null) {
+            Text(
+                text = currentError,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center
+            )
         }
         if (result.isNotEmpty()) {
             Text(result, style = MaterialTheme.typography.bodySmall)
