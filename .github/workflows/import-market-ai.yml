@@ -3,6 +3,8 @@ package com.marketai.app
 import android.os.Bundle
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.security.keystore.KeyProperties.BLOCK_MODE_GCM
+import android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -35,6 +38,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -42,32 +46,39 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.net.ConnectException
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import android.security.keystore.KeyProperties.BLOCK_MODE_GCM
-import android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -164,10 +175,78 @@ private object SecureSession {
 
 private class ApiException(
     val statusCode: Int,
-    message: String
-) : IOException(message)
+    val serverMessage: String?
+) : IOException(serverMessage ?: "HTTP $statusCode")
+
+private class ConfigurationException : IOException("API base URL is not configured")
+
+/** Suspends until the call completes and cancels the HTTP call if the coroutine is cancelled. */
+private suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { this@await.cancel() }
+    enqueue(object : Callback {
+        override fun onResponse(call: Call, response: Response) {
+            if (continuation.isActive) continuation.resume(response) else response.close()
+        }
+
+        override fun onFailure(call: Call, e: IOException) {
+            if (continuation.isActive) continuation.resumeWithException(e)
+        }
+    })
+}
+
+/** Extracts a readable message from FastAPI-style or generic error bodies. */
+private fun parseServerError(body: String): String? {
+    return try {
+        val json = JSONObject(body)
+        val fromDetail: String? = when (val detail = json.opt("detail")) {
+            is String -> detail.takeIf { it.isNotBlank() }
+            is JSONArray -> detail.optJSONObject(0)?.optString("msg")?.takeIf { it.isNotBlank() }
+            else -> null
+        }
+        fromDetail ?: json.optString("message").takeIf { it.isNotBlank() }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun errorMessage(error: Throwable, arabic: Boolean): String = when (error) {
+    is ApiException -> error.serverMessage
+        ?: if (arabic) "تعذر تنفيذ الطلب (HTTP ${error.statusCode})"
+        else "Request failed (HTTP ${error.statusCode})"
+
+    is ConfigurationException ->
+        if (arabic) "رابط الخادم غير مضبوط في إعدادات التطبيق"
+        else "The server address is not configured in the app"
+
+    is SocketTimeoutException ->
+        if (arabic) "السيرفر يستغرق وقتاً للتشغيل، حاول مرة ثانية بعد لحظات."
+        else "The server is taking a while to start. Please try again in a moment."
+
+    is UnknownHostException ->
+        if (arabic) "لا يوجد اتصال بالإنترنت."
+        else "No internet connection."
+
+    is ConnectException ->
+        if (arabic) "تعذر الوصول إلى الخادم. تحقق من الاتصال وحاول مجدداً."
+        else "Could not reach the server. Check your connection and try again."
+
+    is JSONException ->
+        if (arabic) "استجابة غير متوقعة من الخادم."
+        else "Unexpected response from the server."
+
+    is IOException -> error.message?.takeIf { it.isNotBlank() }
+        ?: if (arabic) "تعذر الاتصال بالخادم" else "Could not connect to the server"
+
+    else -> error.message?.takeIf { it.isNotBlank() }
+        ?: if (arabic) "حدث خطأ غير متوقع" else "An unexpected error occurred"
+}
 
 private object MarketAiApi {
+    private const val MAX_RETRIES = 2
+    private const val RETRY_DELAY_MS = 3_000L
+
+    // Render's free tier sleeps when idle and needs up to ~60s to wake up,
+    // so the timeouts are intentionally generous.
     private val client = OkHttpClient.Builder()
         .connectTimeout(75, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
@@ -178,95 +257,101 @@ private object MarketAiApi {
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
-    /** يصحّي سيرفر Render النايم. أي رد يعني أنه صحى. */
-    suspend fun wakeUp() = withContext(Dispatchers.IO) {
+    private fun baseUrl(): String {
         val base = BuildConfig.API_BASE_URL.trim().trimEnd('/')
-        if (base.isBlank()) return@withContext
-        for (i in 1..3) {
-            try {
-                val req = Request.Builder().url(base).get().build()
-                client.newCall(req).execute().close()
-                return@withContext
-            } catch (_: IOException) {
-                delay(2000)
+        if (base.isBlank() || base.contains("YOUR-BACKEND-URL")) {
+            throw ConfigurationException()
+        }
+        return base
+    }
+
+    /** Wakes the sleeping server in the background. Any HTTP reply means it is awake. */
+    suspend fun wakeUp() {
+        val base = try {
+            baseUrl()
+        } catch (_: ConfigurationException) {
+            return
+        }
+
+        withContext(Dispatchers.IO) {
+            for (attempt in 1..3) {
+                try {
+                    val request = Request.Builder().url(base).get().build()
+                    client.newCall(request).await().close()
+                    return@withContext
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    delay(2_000L * attempt)
+                }
             }
         }
     }
 
+    /**
+     * Sends a request. Retries are limited to safe cases so that creating data
+     * is never duplicated: GET (and calls flagged [retryOnTimeout]) retry on any
+     * network failure; everything else retries only if the connection failed
+     * before reaching the server, or the gateway answered 502/503/504.
+     */
     suspend fun request(
         path: String,
         method: String = "GET",
         token: String? = null,
-        payload: JSONObject? = null
+        payload: JSONObject? = null,
+        retryOnTimeout: Boolean = method.equals("GET", ignoreCase = true)
     ): String = withContext(Dispatchers.IO) {
-        val base = BuildConfig.API_BASE_URL.trim().trimEnd('/')
+        val base = baseUrl()
 
-        if (base.isBlank() || base.contains("YOUR-BACKEND-URL")) {
-            throw IOException("رابط الخادم غير مضبوط في إعدادات التطبيق")
+        val builder = Request.Builder()
+            .url("$base$path")
+            .header("Accept", "application/json")
+
+        if (!token.isNullOrBlank()) {
+            builder.header("Authorization", "Bearer $token")
+        }
+
+        when (method.uppercase()) {
+            "POST" -> builder.post(
+                (payload ?: JSONObject()).toString().toRequestBody(jsonType)
+            )
+
+            "PATCH" -> builder.patch(
+                (payload ?: JSONObject()).toString().toRequestBody(jsonType)
+            )
+
+            else -> builder.get()
         }
 
         var lastError: IOException? = null
 
-        for (attempt in 0..2) {
+        for (attempt in 0..MAX_RETRIES) {
+            val isLastAttempt = attempt == MAX_RETRIES
+
             try {
-                val builder = Request.Builder()
-                    .url("$base$path")
-                    .header("Accept", "application/json")
-
-                if (!token.isNullOrBlank()) {
-                    builder.header("Authorization", "Bearer $token")
+                val (code, body) = client.newCall(builder.build()).await().use { response ->
+                    response.code to response.body?.string().orEmpty()
                 }
 
-                when (method.uppercase()) {
-                    "POST" -> builder.post(
-                        (payload ?: JSONObject()).toString().toRequestBody(jsonType)
-                    )
+                if (code in 200..299) return@withContext body
 
-                    "PATCH" -> builder.patch(
-                        (payload ?: JSONObject()).toString().toRequestBody(jsonType)
-                    )
-
-                    else -> builder.get()
-                }
-
-                client.newCall(builder.build()).execute().use { response ->
-                    val body = response.body?.string().orEmpty()
-
-                    // السيرفر لسا يصحى: أعد المحاولة
-                    if (response.code in 502..504 && attempt < 2) {
-                        throw IOException("server waking up")
-                    }
-
-                    if (!response.isSuccessful) {
-                        val message = try {
-                            val json = JSONObject(body)
-                            json.optString("detail").takeIf { it.isNotBlank() }
-                                ?: json.optString("message").takeIf { it.isNotBlank() }
-                                ?: "تعذر تنفيذ الطلب (HTTP ${response.code})"
-                        } catch (_: Exception) {
-                            "تعذر تنفيذ الطلب (HTTP ${response.code})"
-                        }
-
-                        throw ApiException(response.code, message)
-                    }
-
-                    return@withContext body
+                if (code in 502..504 && !isLastAttempt) {
+                    lastError = IOException("HTTP $code")
+                } else {
+                    throw ApiException(code, parseServerError(body))
                 }
             } catch (e: ApiException) {
                 throw e
             } catch (e: IOException) {
                 lastError = e
-                if (attempt < 2) delay(3000L * (attempt + 1))
+                val retryable = retryOnTimeout || e is ConnectException
+                if (!retryable || isLastAttempt) throw e
             }
+
+            delay(RETRY_DELAY_MS * (attempt + 1))
         }
 
-        throw IOException(
-            if (lastError is SocketTimeoutException) {
-                "السيرفر يستغرق وقتاً للتشغيل، حاول مرة ثانية بعد لحظات."
-            } else {
-                lastError?.message ?: "تعذر الاتصال بالخادم"
-            }
-        )
+        throw lastError ?: IOException("Unknown network error")
     }
 }
 
@@ -370,7 +455,7 @@ fun MarketAiApp() {
     val context = LocalContext.current
     val background = Color(0xFF080D19)
 
-    var language by remember { mutableStateOf("ar") }
+    var language by rememberSaveable { mutableStateOf("ar") }
     val isArabic = language == "ar"
 
     CompositionLocalProvider(
@@ -385,26 +470,28 @@ fun MarketAiApp() {
                 surface = Color(0xFF111A2B)
             )
         ) {
-            var mode by remember { mutableStateOf("login") }
+            var mode by rememberSaveable { mutableStateOf("login") }
             var token by remember {
                 mutableStateOf(SecureSession.read(context).orEmpty())
             }
 
             var userName by remember { mutableStateOf("") }
-            var email by remember { mutableStateOf("") }
+            var email by rememberSaveable { mutableStateOf("") }
+            // The password is deliberately not saved in instance state.
             var password by remember { mutableStateOf("") }
-            var fullName by remember { mutableStateOf("") }
+            var fullName by rememberSaveable { mutableStateOf("") }
 
-            var businessName by remember { mutableStateOf("") }
-            var industry by remember { mutableStateOf("") }
-            var country by remember { mutableStateOf("") }
+            var businessName by rememberSaveable { mutableStateOf("") }
+            var industry by rememberSaveable { mutableStateOf("") }
+            var country by rememberSaveable { mutableStateOf("") }
 
-            var objective by remember { mutableStateOf("") }
-            var selectedBusiness by remember { mutableStateOf("") }
+            var objective by rememberSaveable { mutableStateOf("") }
+            var selectedBusiness by rememberSaveable { mutableStateOf("") }
 
-            var output by remember { mutableStateOf("") }
+            var output by rememberSaveable { mutableStateOf("") }
             var message by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
+            var slow by remember { mutableStateOf(false) }
 
             val businesses = remember {
                 mutableStateListOf<BusinessItem>()
@@ -412,16 +499,27 @@ fun MarketAiApp() {
 
             val scope = rememberCoroutineScope()
 
-            // تصحية السيرفر بالخلفية بمجرد فتح التطبيق
+            fun tr(ar: String, en: String): String =
+                if (isArabic) ar else en
+
+            // Wake the (possibly sleeping) server as soon as the app opens.
             LaunchedEffect(Unit) {
                 try {
                     MarketAiApi.wakeUp()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                 }
             }
 
-            fun tr(ar: String, en: String): String =
-                if (isArabic) ar else en
+            // Show a friendly hint if a request takes unusually long.
+            LaunchedEffect(busy) {
+                slow = false
+                if (busy) {
+                    delay(8_000)
+                    slow = true
+                }
+            }
 
             suspend fun loadBusinesses() {
                 val raw = MarketAiApi.request(
@@ -459,6 +557,8 @@ fun MarketAiApp() {
 
                         loadBusinesses()
                         message = ""
+                    } catch (error: CancellationException) {
+                        throw error
                     } catch (error: ApiException) {
                         if (error.statusCode == 401) {
                             SecureSession.clear(context)
@@ -470,12 +570,10 @@ fun MarketAiApp() {
                                 "Your session expired. Please sign in again."
                             )
                         } else {
-                            message = error.message
-                                ?: tr("تعذر تحميل البيانات", "Could not load data")
+                            message = errorMessage(error, isArabic)
                         }
                     } catch (error: Exception) {
-                        message = error.message
-                            ?: tr("تعذر الاتصال بالخادم", "Could not connect")
+                        message = errorMessage(error, isArabic)
                     }
                 }
             }
@@ -588,6 +686,16 @@ fun MarketAiApp() {
                                 password = true
                             )
 
+                            if (busy) {
+                                BusyNotice(
+                                    slow = slow,
+                                    slowText = tr(
+                                        "السيرفر يستيقظ... قد يستغرق الأمر حتى دقيقة.",
+                                        "The server is waking up... this can take up to a minute."
+                                    )
+                                )
+                            }
+
                             Button(
                                 modifier = Modifier.fillMaxWidth(),
                                 enabled = !busy &&
@@ -620,7 +728,9 @@ fun MarketAiApp() {
                                             val raw = MarketAiApi.request(
                                                 path = endpoint,
                                                 method = "POST",
-                                                payload = payload
+                                                payload = payload,
+                                                // Login is safe to retry; registration is not.
+                                                retryOnTimeout = mode == "login"
                                             )
 
                                             val root = JSONObject(raw)
@@ -660,12 +770,10 @@ fun MarketAiApp() {
                                                 "تم تسجيل الدخول بنجاح",
                                                 "Signed in successfully"
                                             )
+                                        } catch (error: CancellationException) {
+                                            throw error
                                         } catch (error: Exception) {
-                                            message = error.message
-                                                ?: tr(
-                                                    "تعذر الاتصال بالخادم",
-                                                    "Could not connect to the server"
-                                                )
+                                            message = errorMessage(error, isArabic)
                                         } finally {
                                             busy = false
                                         }
@@ -697,7 +805,8 @@ fun MarketAiApp() {
                                                 val raw = MarketAiApi.request(
                                                     path = "/v1/auth/password-reset/request",
                                                     method = "POST",
-                                                    payload = payload
+                                                    payload = payload,
+                                                    retryOnTimeout = true
                                                 )
 
                                                 val result = runCatching {
@@ -712,12 +821,10 @@ fun MarketAiApp() {
                                                         "إذا كان الحساب موجوداً فستصلك تعليمات الاستعادة.",
                                                         "If the account exists, reset instructions will be sent."
                                                     )
+                                            } catch (error: CancellationException) {
+                                                throw error
                                             } catch (error: Exception) {
-                                                message = error.message
-                                                    ?: tr(
-                                                        "تعذر إرسال طلب الاستعادة",
-                                                        "Could not send reset request"
-                                                    )
+                                                message = errorMessage(error, isArabic)
                                             } finally {
                                                 busy = false
                                             }
@@ -806,8 +913,12 @@ fun MarketAiApp() {
                             )
 
                             if (busy) {
-                                CircularProgressIndicator(
-                                    color = Color(0xFF51D6D0)
+                                BusyNotice(
+                                    slow = slow,
+                                    slowText = tr(
+                                        "السيرفر يستيقظ... قد يستغرق الأمر حتى دقيقة.",
+                                        "The server is waking up... this can take up to a minute."
+                                    )
                                 )
                             }
 
@@ -908,9 +1019,10 @@ fun MarketAiApp() {
                                                 "تمت إضافة النشاط بنجاح",
                                                 "Business added successfully"
                                             )
+                                        } catch (error: CancellationException) {
+                                            throw error
                                         } catch (error: Exception) {
-                                            message = error.message
-                                                ?: tr("فشلت إضافة النشاط", "Could not add business")
+                                            message = errorMessage(error, isArabic)
                                         } finally {
                                             busy = false
                                         }
@@ -998,12 +1110,10 @@ fun MarketAiApp() {
                                                 "تم استلام نتيجة التوليد",
                                                 "Generation response received"
                                             )
+                                        } catch (error: CancellationException) {
+                                            throw error
                                         } catch (error: Exception) {
-                                            message = error.message
-                                                ?: tr(
-                                                    "تعذر توليد المحتوى",
-                                                    "Could not generate content"
-                                                )
+                                            message = errorMessage(error, isArabic)
                                         } finally {
                                             busy = false
                                         }
@@ -1086,7 +1196,22 @@ fun MarketAiApp() {
     }
 }
 
-/* -------------------- Reusable input -------------------- */
+/* -------------------- Reusable UI -------------------- */
+
+@Composable
+private fun BusyNotice(slow: Boolean, slowText: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        CircularProgressIndicator(color = Color(0xFF51D6D0))
+        if (slow) {
+            Text(
+                slowText,
+                color = Color(0xFFB7C1D4),
+                fontSize = 13.sp,
+                lineHeight = 20.sp
+            )
+        }
+    }
+}
 
 @Composable
 private fun AppField(
