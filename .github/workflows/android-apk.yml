@@ -1,3 +1,4 @@
+
 name: MARKET AI Android APK
 
 on:
@@ -126,11 +127,11 @@ jobs:
           chmod +x ./gradlew
           ./gradlew --no-daemon :app:assembleRelease
 
-      - name: Verify signed APK
+      - name: Verify signed Release APK
         run: |
           APK=android/app/build/outputs/apk/release/app-release.apk
           test -s "$APK"
-          apksigner verify --verbose "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
           test "$(stat -c%s "$APK")" -gt 100000
 
       - name: Upload Release APK
