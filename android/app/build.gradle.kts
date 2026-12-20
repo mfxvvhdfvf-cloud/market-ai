@@ -1,3 +1,4 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
@@ -5,10 +6,29 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val marketApiUrl = providers.gradleProperty("API_BASE_URL")
-    .orElse("https://market-ai-5vid.onrender.com/")
-    .get()
-    .trim()
+fun gradleValue(name: String, default: String): String =
+    providers.gradleProperty(name).orElse(default).get().trim()
+
+val marketApiUrl: String = gradleValue(
+    "API_BASE_URL",
+    "https://market-ai-5vid.onrender.com/"
+)
+require(marketApiUrl.startsWith("https://") || marketApiUrl.startsWith("http://")) {
+    "API_BASE_URL must start with https:// (or http:// for local testing)."
+}
+require(!marketApiUrl.contains('"')) {
+    "API_BASE_URL must not contain quotation marks."
+}
+
+val appVersionCode: Int = gradleValue("VERSION_CODE", "1")
+    .toIntOrNull()
+    ?.takeIf { it > 0 }
+    ?: error("VERSION_CODE must be a positive integer.")
+
+val appVersionName: String = gradleValue("VERSION_NAME", "2.2.0")
+
+val releaseKeystorePath: String? = System.getenv("MARKET_AI_KEYSTORE_PATH")
+    ?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "com.marketai.app"
@@ -19,29 +39,19 @@ android {
         minSdk = 24
         targetSdk = 35
 
-        versionCode = providers.gradleProperty("VERSION_CODE")
-            .orElse("1")
-            .get()
-            .toInt()
-
-        versionName = providers.gradleProperty("VERSION_NAME")
-            .orElse("2.1.0")
-            .get()
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         buildConfigField(
             "String",
             "API_BASE_URL",
-            "\"${marketApiUrl}\""
+            "\"$marketApiUrl\""
         )
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
     }
 
     buildFeatures {
@@ -56,10 +66,8 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            val keystorePath = System.getenv("MARKET_AI_KEYSTORE_PATH")
-
-            if (!keystorePath.isNullOrBlank()) {
+        releaseKeystorePath?.let { keystorePath ->
+            create("release") {
                 storeFile = file(keystorePath)
                 storePassword = System.getenv("MARKET_AI_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("MARKET_AI_KEY_ALIAS")
@@ -74,32 +82,43 @@ android {
         }
 
         release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = true
+            isShrinkResources = true
 
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
+            if (releaseKeystorePath != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            val customRules = file("proguard-rules.pro")
+            if (customRules.exists()) {
+                proguardFiles(customRules)
+            }
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
 dependencies {
     implementation(
-        platform("androidx.compose:compose-bom:2025.02.00")
+        platform("androidx.compose:compose-bom:2025.06.01")
     )
 
-    implementation("androidx.activity:activity-compose:1.10.0")
+    implementation("androidx.activity:activity-compose:1.10.1")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
-
+    implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
 
     implementation(
-        "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0"
+        "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2"
     )
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
