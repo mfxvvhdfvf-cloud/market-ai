@@ -40,7 +40,6 @@ jobs:
 
           if not archive.is_file():
               raise SystemExit("ZIP file not found")
-
           actual = hashlib.sha256(archive.read_bytes()).hexdigest()
           print("SHA256:", actual)
 
@@ -54,7 +53,6 @@ jobs:
 
           with zipfile.ZipFile(archive) as z:
               entries = z.infolist()
-
               if not entries or len(entries) > 20000:
                   raise SystemExit("Invalid ZIP entry count")
 
@@ -69,7 +67,6 @@ jobs:
 
               for item in entries:
                   name = item.filename
-
                   if "\\" in name or "\x00" in name:
                       raise SystemExit("Unsafe ZIP path")
 
@@ -84,7 +81,6 @@ jobs:
                   if str(p) in seen:
                       raise SystemExit("Duplicate ZIP path: " + name)
                   seen.add(str(p))
-
                   mode = item.external_attr >> 16
                   if stat.S_ISLNK(mode):
                       raise SystemExit("Symbolic link rejected")
@@ -97,7 +93,6 @@ jobs:
                   if item.is_dir():
                       target.mkdir(parents=True, exist_ok=True)
                       continue
-
                   target.parent.mkdir(parents=True, exist_ok=True)
 
                   with z.open(item) as src, target.open("wb") as dst:
@@ -111,7 +106,6 @@ jobs:
           MARKET_AI_TOKEN: ${{ secrets.MARKET_AI_TOKEN }}
         run: |
           set -e
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -124,7 +118,6 @@ jobs:
           else
             git checkout -b market-ai-release origin/main
           fi
-
           rsync -a \
             --exclude='README.md' \
             --exclude='.github/workflows/import-market-ai.yml' \
