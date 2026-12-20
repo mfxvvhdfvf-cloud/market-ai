@@ -3,185 +3,330 @@ name: Import and Build MARKET AI
 
 on:
   workflow_dispatch:
-    inputs:
-      source_zip_url:
-        description: "Direct URL of the MARKET AI source ZIP"
-        required: true
-        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - MARKET_AI_FULL_IMPLEMENTATION_FINAL.zip
+      - .github/workflows/import-market-ai.yml
 
 permissions:
   contents: write
 
 concurrency:
-  group: market-ai-import-build
+  group: market-ai-full-build
   cancel-in-progress: false
 
+env:
+  RELEASE_BRANCH: market-ai-release
+  SOURCE_ZIP: MARKET_AI_FULL_IMPLEMENTATION_FINAL.zip
+
 jobs:
-  import-and-build:
-    name: Import, Verify and Build APK
+
+  import:
+    name: Verify and Import Source
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.MARKET_AI_TOKEN }}
+
+      - name: Verify and extract ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python - <<'PY'
+          import hashlib
+          import shutil
+          import stat
+          import zipfile
+          from pathlib import Path, PurePosixPath
+
+          archive = Path("MARKET_AI_FULL_IMPLEMENTATION_FINAL.zip")
+
+          expected = "878ffcf9bdb12387a4924dabdc9a5bde25f6f3ef3c9076b9d441a5603a8173e1"
+
+          if not archive.is_file():
+              raise SystemExit("Source ZIP not found")
+
+          actual = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+          print("Expected:", expected)
+          print("Actual:", actual)
+
+          if actual != expected:
+              raise SystemExit("SHA256 verification failed")
+
+          stage = Path("/tmp/market-ai-staging")
+
+          if stage.exists():
+              shutil.rmtree(stage)
+
+          stage.mkdir(parents=True)
+
+          with zipfile.ZipFile(archive) as z:
+              entries = z.infolist()
+
+              if not entries or len(entries) > 20000:
+                  raise SystemExit("Invalid ZIP entry count")
+
+              if sum(x.file_size for x in entries) > 1024**3:
+                  raise SystemExit("ZIP exceeds 1 GB")
+
+              bad = z.testzip()
+
+              if bad:
+                  raise SystemExit("ZIP CRC error: " + bad)
+
+              seen = set()
+
+              for item in entries:
+                  name = item.filename
+
+                  if "\\" in name or "\x00" in name:
+                      raise SystemExit("Unsafe ZIP path")
+
+                  p = PurePosixPath(name)
+
+                  if p.is_absolute() or ".." in p.parts:
+                      raise SystemExit("Unsafe ZIP path: " + name)
+
+                  if not p.parts:
+                      continue
+
+                  if str(p) in seen:
+                      raise SystemExit("Duplicate ZIP path")
+
+                  seen.add(str(p))
+
+                  mode = item.external_attr >> 16
+
+                  if stat.S_ISLNK(mode):
+                      raise SystemExit("Symbolic links rejected")
+
+                  target = stage.joinpath(*p.parts)
+
+                  if not target.resolve().is_relative_to(stage.resolve()):
+                      raise SystemExit("Path traversal rejected")
+
+                  if item.is_dir():
+                      target.mkdir(parents=True, exist_ok=True)
+                      continue
+
+                  target.parent.mkdir(parents=True, exist_ok=True)
+
+                  with z.open(item) as src, target.open("wb") as dst:
+                      shutil.copyfileobj(src, dst)
+
+          print("ZIP verified successfully")
+          PY
+
+      - name: Publish release branch
+        env:
+          MARKET_AI_TOKEN: ${{ secrets.MARKET_AI_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin main
+
+          if git ls-remote --exit-code --heads origin market-ai-release; then
+            git fetch origin market-ai-release
+            git checkout -B market-ai-release origin/market-ai-release
+            git merge --no-edit origin/main
+          else
+            git checkout -b market-ai-release origin/main
+          fi
+
+          rsync -a \
+            --exclude='.git' \
+            --exclude='README.md' \
+            --exclude='.github/workflows/import-market-ai.yml' \
+            /tmp/market-ai-staging/ ./
+
+          git add -A
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Import verified MARKET AI source"
+          fi
+
+          AUTH=$(printf 'x-access-token:%s' "$MARKET_AI_TOKEN" | base64 -w0)
+
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" \
+            push origin HEAD:market-ai-release
+
+  backend-test:
+    name: Backend Validation
+    needs: import
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout release branch
+        uses: actions/checkout@v4
+        with:
+          ref: market-ai-release
+          token: ${{ secrets.MARKET_AI_TOKEN }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          pip install pytest
+
+      - name: Compile Python
+        run: |
+          python -m compileall -q backend
+
+      - name: Run backend tests
+        run: |
+          PYTHONPATH=backend python -m pytest -q backend/tests
+
+  web-build:
+    name: Web Production Build
+    needs: import
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout release branch
+        uses: actions/checkout@v4
+        with:
+          ref: market-ai-release
+          token: ${{ secrets.MARKET_AI_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Web Dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build Web
+        working-directory: web
+        run: npm run build
+
+  android-build:
+    name: Build and Verify Android APK
+    needs: import
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
     steps:
-      - name: Checkout repository
+      - name: Checkout release branch
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: market-ai-release
           token: ${{ secrets.MARKET_AI_TOKEN }}
-          fetch-depth: 0
 
-      - name: Configure Java 17
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Gradle
+      - name: Setup Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK 35
-        run: |
-          sdkmanager "platforms;android-35"
-          sdkmanager "build-tools;35.0.0"
-          yes | sdkmanager --licenses || true
-
-      - name: Download MARKET AI source
-        env:
-          SOURCE_URL: ${{ inputs.source_zip_url }}
-        run: |
-          set -euo pipefail
-          curl -fL --retry 5 --retry-delay 5 \
-            --connect-timeout 30 \
-            --max-time 600 \
-            "$SOURCE_URL" \
-            -o "$RUNNER_TEMP/market-ai-source.zip"
-
-      - name: Verify source SHA256
+      - name: Install Android SDK packages
+        timeout-minutes: 15
+        shell: bash
         run: |
           set -euo pipefail
 
-          EXPECTED="878ffcf9bdb12387a4924dabdc9a5bde25f6f3ef3c9076b9d441a5603a8173e1"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 
-          ACTUAL=$(sha256sum "$RUNNER_TEMP/market-ai-source.zip" | awk '{print $1}')
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          echo "Expected: $EXPECTED"
-          echo "Actual:   $ACTUAL"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager | head -n 1)
 
-          if [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "::error::SHA256 verification failed"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found"
             exit 1
           fi
 
-          echo "SHA256 verification successful"
+          yes | "$SDKMANAGER" \
+            --sdk_root="$SDK_ROOT" --licenses || true
 
-      - name: Import source files
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          echo "Android SDK installation completed"
+
+      - name: Check Android project
+        shell: bash
         run: |
           set -euo pipefail
 
-          mkdir -p "$RUNNER_TEMP/market-ai-source"
+          test -f android/settings.gradle.kts
+          test -f android/build.gradle.kts
+          test -f android/app/build.gradle.kts
+          test -f android/app/src/main/AndroidManifest.xml
 
-          unzip -q "$RUNNER_TEMP/market-ai-source.zip" \
-            -d "$RUNNER_TEMP/market-ai-source"
+          echo "Android project structure verified"
 
-          SOURCE_DIR="$RUNNER_TEMP/market-ai-source"
-
-          FIRST_DIR=$(find "$SOURCE_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)
-
-          if [ -n "$FIRST_DIR" ] && [ -f "$FIRST_DIR/settings.gradle.kts" ]; then
-            SOURCE_DIR="$FIRST_DIR"
-          fi
-
-          if [ ! -f "$SOURCE_DIR/settings.gradle.kts" ]; then
-            echo "::error::Android project settings.gradle.kts not found"
-            exit 1
-          fi
-
-          git switch -C market-ai-release
-
-          rsync -a \
-            --exclude='.git' \
-            "$SOURCE_DIR/" ./
-
-      - name: Configure Git
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-      - name: Ensure Java and Kotlin JVM 17
-        run: |
-          mkdir -p .github/gradle
-
-          cat > .github/gradle/jvm17.gradle <<'EOF'
-          allprojects {
-              tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
-                  sourceCompatibility = "17"
-                  targetCompatibility = "17"
-              }
-          }
-
-          subprojects {
-              plugins.withId("org.jetbrains.kotlin.android") {
-                  tasks.withType(
-                      org.jetbrains.kotlin.gradle.tasks.KotlinCompile
-                  ).configureEach {
-                      kotlinOptions {
-                          jvmTarget = "17"
-                      }
-                  }
-              }
-          }
-          EOF
-
-      - name: Build Android APK
+      - name: Build Debug APK
         timeout-minutes: 30
+        working-directory: android
         run: |
           set -euo pipefail
 
-          chmod +x ./gradlew
-
-          ./gradlew \
+          gradle \
             --no-daemon \
             --stacktrace \
             --max-workers=2 \
-            -I .github/gradle/jvm17.gradle \
             clean \
             assembleDebug
 
       - name: Verify APK
+        shell: bash
         run: |
           set -euo pipefail
 
-          APK=$(find app/build/outputs/apk -name "*.apk" | head -n 1)
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
 
-          if [ -z "$APK" ]; then
-            echo "::error::APK file not found"
+          if [ ! -f "$APK" ]; then
+            echo "::error::APK was not generated"
             exit 1
           fi
 
           mkdir -p artifacts
-          cp "$APK" artifacts/MARKET-AI.apk
 
-          sha256sum artifacts/MARKET-AI.apk
+          cp "$APK" artifacts/MARKET-AI-Debug.apk
 
-      - name: Commit imported source
-        run: |
-          git add -A
+          sha256sum artifacts/MARKET-AI-Debug.apk
 
-          if ! git diff --cached --quiet; then
-            git commit -m "Import verified MARKET AI source and build configuration"
-          fi
-
-          git push origin HEAD:market-ai-release
-
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MARKET-AI-APK
-          path: artifacts/MARKET-AI.apk
+          name: MARKET-AI-Android-APK
+          path: artifacts/MARKET-AI-Debug.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
