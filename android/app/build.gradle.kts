@@ -5,6 +5,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val marketApiUrl = providers.gradleProperty("API_BASE_URL")
+    .orElse("https://market-ai-api.onrender.com/")
+    .get()
+    .trim()
+
 android {
     namespace = "com.marketai.app"
     compileSdk = 35
@@ -14,13 +19,19 @@ android {
         minSdk = 24
         targetSdk = 35
 
-        versionCode = (project.findProperty("VERSION_CODE") as String?)?.toInt() ?: 1
-        versionName = project.findProperty("VERSION_NAME") as String? ?: "2.1.0"
+        versionCode = providers.gradleProperty("VERSION_CODE")
+            .orElse("1")
+            .get()
+            .toInt()
+
+        versionName = providers.gradleProperty("VERSION_NAME")
+            .orElse("2.1.0")
+            .get()
 
         buildConfigField(
             "String",
             "API_BASE_URL",
-            "\"${project.findProperty("API_BASE_URL") ?: "https://market-ai-5vid.onrender.com/"}\""
+            "\"${marketApiUrl}\""
         )
     }
 
@@ -44,18 +55,6 @@ android {
         }
     }
 
-    signingConfigs {
-        create("release") {
-            val storePath = System.getenv("KEYSTORE_FILE")
-            if (!storePath.isNullOrBlank()) {
-                storeFile = file(storePath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-                keyPassword = System.getenv("KEY_PASSWORD")
-            }
-        }
-    }
-
     buildTypes {
         debug {
             isMinifyEnabled = false
@@ -63,9 +62,10 @@ android {
 
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
+                getDefaultProguardFile(
+                    "proguard-android-optimize.txt"
+                ),
                 "proguard-rules.pro"
             )
         }
@@ -73,13 +73,22 @@ android {
 }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2025.02.00"))
+    implementation(
+        platform("androidx.compose:compose-bom:2025.02.00")
+    )
+
     implementation("androidx.activity:activity-compose:1.10.0")
+
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
+
     implementation("androidx.compose.material3:material3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    implementation(
+        "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0"
+    )
+
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
