@@ -1,3 +1,4 @@
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -12,16 +13,23 @@ android {
         applicationId = "com.marketai.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = (project.findProperty("VERSION_CODE") as String?)?.toInt() ?: 1
-        versionName = project.findProperty("VERSION_NAME") as String? ?: "0.2.0"
+
+        versionCode = (project.findProperty("VERSION_CODE") as String?)
+            ?.toInt() ?: 1
+
+        versionName = project.findProperty("VERSION_NAME") as String?
+            ?: "0.2.0"
 
         val apiBaseUrl = (project.findProperty("API_BASE_URL") as String?)
-            ?: "https://market-ai-api.onrender.com/"
+            ?: "https://market-ai-5vid.onrender.com"
 
-        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+        buildConfigField(
+            "String",
+            "API_BASE_URL",
+            "\"$apiBaseUrl\""
+        )
     }
 
-    // توحيد Java و Kotlin على الإصدار 17
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -64,10 +72,12 @@ android {
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.02.00"))
+
     implementation("androidx.activity:activity-compose:1.10.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
+
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
