@@ -1,190 +1,1116 @@
 package com.marketai.app
 
-import android.app.Activity
-import android.graphics.Color
-import android.graphics.Typeface
 import android.os.Bundle
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.ScrollView
-import android.widget.TextView
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
-import java.net.URL
-import java.net.UnknownHostException
-import kotlin.concurrent.thread
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import android.security.keystore.KeyProperties.BLOCK_MODE_GCM
+import android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE
 
-object Api {
-    const val BASE_URL = "https://market-ai-5vid.onrender.com"
-    private const val TIMEOUT_MS = 60_000
-
-    private fun request(path: String): Pair<Int, String> {
-        val url = URL(BASE_URL.trimEnd('/') + "/" + path.trimStart('/'))
-        val conn = url.openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = "GET"
-            conn.connectTimeout = TIMEOUT_MS
-            conn.readTimeout = TIMEOUT_MS
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            return code to body
-        } finally {
-            conn.disconnect()
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MarketAiApp()
         }
-    }
-
-    fun wakeUp(maxAttempts: Int = 6, onAttempt: (Int) -> Unit): Boolean {
-        for (i in 1..maxAttempts) {
-            onAttempt(i)
-            try {
-                request("/")
-                return true
-            } catch (e: IOException) {
-                Thread.sleep(3000L * i)
-            }
-        }
-        return false
-    }
-
-    fun get(path: String, retries: Int = 3): String {
-        var last: Exception? = null
-        for (i in 1..retries) {
-            try {
-                val (code, body) = request(path)
-                if (code in 200..299) return body
-                last = IOException("رمز الخطأ من السيرفر: $code")
-            } catch (e: IOException) {
-                last = e
-            }
-            Thread.sleep(2000L * i)
-        }
-        throw last ?: IOException("فشل غير معروف")
-    }
-
-    fun friendlyError(e: Throwable): String = when (e) {
-        is SocketTimeoutException -> "انتهت مهلة الاتصال. السيرفر بطيء أو نايم، حاول مرة ثانية."
-        is UnknownHostException -> "ما في اتصال بالإنترنت أو عنوان السيرفر غير صحيح."
-        else -> e.message ?: "حدث خطأ غير متوقع."
     }
 }
 
-class MainActivity : Activity() {
+/* -------------------- Secure session -------------------- */
 
-    private lateinit var root: LinearLayout
+private object SecureSession {
+    private const val PREFS = "market_ai_secure_session"
+    private const val TOKEN = "encrypted_token"
+    private const val IV = "token_iv"
+    private const val KEY_ALIAS = "market_ai_session_key"
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    private fun getKey(): SecretKey {
+        val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore")
+        keyStore.load(null)
 
-        root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(24), dp(24), dp(24), dp(24))
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-        setContentView(root)
+        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
 
-        connect()
-    }
-
-    private fun connect() {
-        showLoading(1)
-        thread {
-            val awake = Api.wakeUp { attempt -> ui { showLoading(attempt) } }
-            ui { if (awake) showHome() else showError() }
-        }
-    }
-
-    private fun showLoading(attempt: Int) {
-        root.removeAllViews()
-        root.addView(ProgressBar(this))
-        root.addView(label("جاري الاتصال بالسيرفر...", 18f, bold = true, top = 20))
-        root.addView(
-            label(
-                "قد يستغرق أول اتصال دقيقة لأن السيرفر يكون نايم (المحاولة $attempt)",
-                13f, top = 8
-            )
+        val generator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            "AndroidKeyStore"
         )
-    }
 
-    private fun showError() {
-        root.removeAllViews()
-        root.addView(
-            label(
-                "تعذر الاتصال بالسيرفر. تأكد من الإنترنت ثم حاول مرة ثانية.",
-                16f, color = Color.RED
-            )
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
         )
-        root.addView(Button(this).apply {
-            text = "إعادة المحاولة"
-            setOnClickListener { connect() }
-        })
+            .setBlockModes(BLOCK_MODE_GCM)
+            .setEncryptionPaddings(ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+
+        generator.init(spec)
+        return generator.generateKey()
     }
 
-    private fun showHome() {
-        root.removeAllViews()
+    fun save(context: android.content.Context, token: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getKey())
 
-        val resultView = label("", 13f, top = 16)
-        val errorView = label("", 14f, color = Color.RED, top = 16)
-        val button = Button(this).apply { text = "جلب البيانات" }
+        val encrypted = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
 
-        button.setOnClickListener {
-            button.isEnabled = false
-            button.text = "جاري التحميل..."
-            errorView.text = ""
-            resultView.text = ""
-            thread {
-                try {
-                    val data = Api.get("/").take(1000)
-                    ui { resultView.text = data }
-                } catch (e: Exception) {
-                    ui { errorView.text = Api.friendlyError(e) }
-                } finally {
-                    ui {
-                        button.isEnabled = true
-                        button.text = "جلب البيانات"
-                    }
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+            .edit()
+            .putString(TOKEN, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .putString(IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .apply()
+    }
+
+    fun read(context: android.content.Context): String? {
+        return try {
+            val prefs = context.getSharedPreferences(
+                PREFS,
+                android.content.Context.MODE_PRIVATE
+            )
+
+            val encryptedText = prefs.getString(TOKEN, null) ?: return null
+            val ivText = prefs.getString(IV, null) ?: return null
+
+            val encrypted = Base64.decode(encryptedText, Base64.NO_WRAP)
+            val iv = Base64.decode(ivText, Base64.NO_WRAP)
+
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                getKey(),
+                GCMParameterSpec(128, iv)
+            )
+
+            String(cipher.doFinal(encrypted), Charsets.UTF_8)
+        } catch (_: Exception) {
+            clear(context)
+            null
+        }
+    }
+
+    fun clear(context: android.content.Context) {
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+            .edit()
+            .remove(TOKEN)
+            .remove(IV)
+            .apply()
+    }
+}
+
+/* -------------------- API client -------------------- */
+
+private class ApiException(
+    val statusCode: Int,
+    message: String
+) : IOException(message)
+
+private object MarketAiApi {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(75, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(180, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    /** يصحّي سيرفر Render النايم. أي رد يعني أنه صحى. */
+    suspend fun wakeUp() = withContext(Dispatchers.IO) {
+        val base = BuildConfig.API_BASE_URL.trim().trimEnd('/')
+        if (base.isBlank()) return@withContext
+        for (i in 1..3) {
+            try {
+                val req = Request.Builder().url(base).get().build()
+                client.newCall(req).execute().close()
+                return@withContext
+            } catch (_: IOException) {
+                delay(2000)
+            }
+        }
+    }
+
+    suspend fun request(
+        path: String,
+        method: String = "GET",
+        token: String? = null,
+        payload: JSONObject? = null
+    ): String = withContext(Dispatchers.IO) {
+        val base = BuildConfig.API_BASE_URL.trim().trimEnd('/')
+
+        if (base.isBlank() || base.contains("YOUR-BACKEND-URL")) {
+            throw IOException("رابط الخادم غير مضبوط في إعدادات التطبيق")
+        }
+
+        var lastError: IOException? = null
+
+        for (attempt in 0..2) {
+            try {
+                val builder = Request.Builder()
+                    .url("$base$path")
+                    .header("Accept", "application/json")
+
+                if (!token.isNullOrBlank()) {
+                    builder.header("Authorization", "Bearer $token")
                 }
+
+                when (method.uppercase()) {
+                    "POST" -> builder.post(
+                        (payload ?: JSONObject()).toString().toRequestBody(jsonType)
+                    )
+
+                    "PATCH" -> builder.patch(
+                        (payload ?: JSONObject()).toString().toRequestBody(jsonType)
+                    )
+
+                    else -> builder.get()
+                }
+
+                client.newCall(builder.build()).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+
+                    // السيرفر لسا يصحى: أعد المحاولة
+                    if (response.code in 502..504 && attempt < 2) {
+                        throw IOException("server waking up")
+                    }
+
+                    if (!response.isSuccessful) {
+                        val message = try {
+                            val json = JSONObject(body)
+                            json.optString("detail").takeIf { it.isNotBlank() }
+                                ?: json.optString("message").takeIf { it.isNotBlank() }
+                                ?: "تعذر تنفيذ الطلب (HTTP ${response.code})"
+                        } catch (_: Exception) {
+                            "تعذر تنفيذ الطلب (HTTP ${response.code})"
+                        }
+
+                        throw ApiException(response.code, message)
+                    }
+
+                    return@withContext body
+                }
+            } catch (e: ApiException) {
+                throw e
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < 2) delay(3000L * (attempt + 1))
             }
         }
 
-        root.addView(label("Market AI", 24f, bold = true))
-        root.addView(label("متصل بالسيرفر ✅", 14f, top = 8))
-        root.addView(button)
-        root.addView(errorView)
-        root.addView(ScrollView(this).apply { addView(resultView) })
+        throw IOException(
+            if (lastError is SocketTimeoutException) {
+                "السيرفر يستغرق وقتاً للتشغيل، حاول مرة ثانية بعد لحظات."
+            } else {
+                lastError?.message ?: "تعذر الاتصال بالخادم"
+            }
+        )
+    }
+}
+
+/* -------------------- Models and JSON helpers -------------------- */
+
+private data class BusinessItem(
+    val id: String,
+    val name: String,
+    val industry: String,
+    val country: String
+)
+
+private fun JSONObject.firstString(vararg keys: String): String {
+    for (key in keys) {
+        val value = optString(key, "").trim()
+        if (value.isNotBlank() && value != "null") return value
+    }
+    return ""
+}
+
+private fun JSONObject.unwrapObject(): JSONObject {
+    val data = opt("data")
+    return if (data is JSONObject) data else this
+}
+
+private fun parseBusinesses(raw: String): List<BusinessItem> {
+    val root = raw.trim()
+    val array = when {
+        root.startsWith("[") -> JSONArray(root)
+        root.startsWith("{") -> {
+            val json = JSONObject(root)
+            json.optJSONArray("items")
+                ?: json.optJSONArray("results")
+                ?: json.optJSONArray("businesses")
+                ?: json.optJSONArray("data")
+                ?: json.optJSONObject("data")?.optJSONArray("items")
+                ?: JSONArray()
+        }
+        else -> JSONArray()
     }
 
-    private fun ui(block: () -> Unit) {
-        runOnUiThread { if (!isFinishing) block() }
+    val result = mutableListOf<BusinessItem>()
+
+    for (i in 0 until array.length()) {
+        val item = array.optJSONObject(i) ?: continue
+
+        val id = when (val value = item.opt("id")) {
+            is String -> value
+            is Number -> value.toString()
+            else -> item.optString("business_id", "")
+        }
+
+        val name = item.firstString("name", "business_name", "title")
+        if (id.isBlank() || name.isBlank()) continue
+
+        result.add(
+            BusinessItem(
+                id = id,
+                name = name,
+                industry = item.firstString("industry", "category"),
+                country = item.firstString("country", "location")
+            )
+        )
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    return result
+}
 
-    private fun label(
-        text: String,
-        size: Float,
-        bold: Boolean = false,
-        color: Int = Color.BLACK,
-        top: Int = 0
-    ): TextView = TextView(this).apply {
-        this.text = text
-        textSize = size
-        setTextColor(color)
-        gravity = Gravity.CENTER
-        if (bold) setTypeface(typeface, Typeface.BOLD)
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(top) }
+private fun extractGeneratedText(raw: String): String {
+    return try {
+        val root = JSONObject(raw)
+        val json = root.unwrapObject()
+
+        json.firstString(
+            "content",
+            "generated_content",
+            "text",
+            "output",
+            "result",
+            "message"
+        ).ifBlank {
+            root.firstString(
+                "content",
+                "generated_content",
+                "text",
+                "output",
+                "result",
+                "message"
+            )
+        }
+    } catch (_: Exception) {
+        raw.takeIf { it.isNotBlank() && !it.trim().startsWith("{") }
+            ?: ""
     }
+}
+
+/* -------------------- Main application -------------------- */
+
+@Composable
+fun MarketAiApp() {
+    val context = LocalContext.current
+    val background = Color(0xFF080D19)
+
+    var language by remember { mutableStateOf("ar") }
+    val isArabic = language == "ar"
+
+    CompositionLocalProvider(
+        LocalLayoutDirection provides
+            if (isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
+    ) {
+        MaterialTheme(
+            colorScheme = darkColorScheme(
+                primary = Color(0xFF51D6D0),
+                secondary = Color(0xFF8B9CFF),
+                background = background,
+                surface = Color(0xFF111A2B)
+            )
+        ) {
+            var mode by remember { mutableStateOf("login") }
+            var token by remember {
+                mutableStateOf(SecureSession.read(context).orEmpty())
+            }
+
+            var userName by remember { mutableStateOf("") }
+            var email by remember { mutableStateOf("") }
+            var password by remember { mutableStateOf("") }
+            var fullName by remember { mutableStateOf("") }
+
+            var businessName by remember { mutableStateOf("") }
+            var industry by remember { mutableStateOf("") }
+            var country by remember { mutableStateOf("") }
+
+            var objective by remember { mutableStateOf("") }
+            var selectedBusiness by remember { mutableStateOf("") }
+
+            var output by remember { mutableStateOf("") }
+            var message by remember { mutableStateOf("") }
+            var busy by remember { mutableStateOf(false) }
+
+            val businesses = remember {
+                mutableStateListOf<BusinessItem>()
+            }
+
+            val scope = rememberCoroutineScope()
+
+            // تصحية السيرفر بالخلفية بمجرد فتح التطبيق
+            LaunchedEffect(Unit) {
+                try {
+                    MarketAiApi.wakeUp()
+                } catch (_: Exception) {
+                }
+            }
+
+            fun tr(ar: String, en: String): String =
+                if (isArabic) ar else en
+
+            suspend fun loadBusinesses() {
+                val raw = MarketAiApi.request(
+                    path = "/v1/businesses",
+                    token = token
+                )
+
+                val loaded = parseBusinesses(raw)
+                businesses.clear()
+                businesses.addAll(loaded)
+
+                if (loaded.none { it.id == selectedBusiness }) {
+                    selectedBusiness = loaded.firstOrNull()?.id.orEmpty()
+                }
+            }
+
+            LaunchedEffect(token) {
+                if (token.isNotBlank()) {
+                    try {
+                        val meRaw = MarketAiApi.request(
+                            path = "/v1/auth/me",
+                            token = token
+                        )
+
+                        val meRoot = JSONObject(meRaw)
+                        val me = meRoot.optJSONObject("user")
+                            ?: meRoot.optJSONObject("data")
+                            ?: meRoot
+
+                        userName = me.firstString(
+                            "full_name",
+                            "name",
+                            "email"
+                        ).ifBlank { email }
+
+                        loadBusinesses()
+                        message = ""
+                    } catch (error: ApiException) {
+                        if (error.statusCode == 401) {
+                            SecureSession.clear(context)
+                            token = ""
+                            businesses.clear()
+                            selectedBusiness = ""
+                            message = tr(
+                                "انتهت صلاحية الجلسة. سجّل الدخول من جديد.",
+                                "Your session expired. Please sign in again."
+                            )
+                        } else {
+                            message = error.message
+                                ?: tr("تعذر تحميل البيانات", "Could not load data")
+                        }
+                    } catch (error: Exception) {
+                        message = error.message
+                            ?: tr("تعذر الاتصال بالخادم", "Could not connect")
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xFF20234C),
+                                Color(0xFF10172A),
+                                background
+                            )
+                        )
+                    )
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "MARKET AI",
+                        color = Color(0xFF51D6D0),
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            language = if (isArabic) "en" else "ar"
+                        }
+                    ) {
+                        Text(if (isArabic) "English" else "العربية")
+                    }
+                }
+
+                Text(
+                    tr(
+                        "مدير التسويق الذكي",
+                        "Your AI Marketing Workspace"
+                    ),
+                    color = Color.White,
+                    fontSize = 27.sp,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Text(
+                    tr(
+                        "أنشئ حضورك التجاري، وأدر أنشطتك، وولّد محتوى تسويقياً من مكان واحد.",
+                        "Manage your business and generate marketing content from one workspace."
+                    ),
+                    color = Color(0xFFB7C1D4),
+                    lineHeight = 25.sp
+                )
+
+                if (token.isBlank()) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = Color(0xEE111A2B)
+                        ),
+                        shape = RoundedCornerShape(22.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(13.dp)
+                        ) {
+                            Text(
+                                tr(
+                                    if (mode == "login") "مرحباً بعودتك" else "أنشئ حسابك",
+                                    if (mode == "login") "Welcome back" else "Create your account"
+                                ),
+                                color = Color.White,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            Text(
+                                tr(
+                                    if (mode == "login") "سجّل الدخول للمتابعة إلى مساحة عملك." else "أدخل بياناتك لإنشاء حساب جديد.",
+                                    if (mode == "login") "Sign in to continue to your workspace." else "Enter your details to create an account."
+                                ),
+                                color = Color(0xFFB7C1D4)
+                            )
+
+                            if (mode == "register") {
+                                AppField(
+                                    value = fullName,
+                                    onValueChange = { fullName = it },
+                                    label = tr("الاسم الكامل", "Full name")
+                                )
+                            }
+
+                            AppField(
+                                value = email,
+                                onValueChange = { email = it },
+                                label = tr("البريد الإلكتروني", "Email"),
+                                keyboardType = KeyboardType.Email
+                            )
+
+                            AppField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = tr("كلمة المرور", "Password"),
+                                password = true
+                            )
+
+                            Button(
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy &&
+                                    email.isNotBlank() &&
+                                    password.isNotBlank() &&
+                                    (mode == "login" || fullName.isNotBlank()),
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        message = ""
+
+                                        try {
+                                            val payload = JSONObject()
+                                                .put("email", email.trim())
+                                                .put("password", password)
+
+                                            if (mode == "register") {
+                                                payload.put(
+                                                    "full_name",
+                                                    fullName.trim()
+                                                )
+                                            }
+
+                                            val endpoint = if (mode == "login") {
+                                                "/v1/auth/login"
+                                            } else {
+                                                "/v1/auth/register"
+                                            }
+
+                                            val raw = MarketAiApi.request(
+                                                path = endpoint,
+                                                method = "POST",
+                                                payload = payload
+                                            )
+
+                                            val root = JSONObject(raw)
+                                            val result = root.optJSONObject("data")
+                                                ?: root
+
+                                            val receivedToken = result.firstString(
+                                                "access_token",
+                                                "token"
+                                            )
+
+                                            if (receivedToken.isBlank()) {
+                                                throw IOException(
+                                                    tr(
+                                                        "الخادم لم يُرجع رمز الدخول المتوقع.",
+                                                        "The server did not return an access token."
+                                                    )
+                                                )
+                                            }
+
+                                            SecureSession.save(context, receivedToken)
+                                            token = receivedToken
+
+                                            val user = result.optJSONObject("user")
+                                                ?: root.optJSONObject("user")
+
+                                            userName = user?.firstString(
+                                                "full_name",
+                                                "name",
+                                                "email"
+                                            ).orEmpty().ifBlank {
+                                                email.trim()
+                                            }
+
+                                            password = ""
+                                            message = tr(
+                                                "تم تسجيل الدخول بنجاح",
+                                                "Signed in successfully"
+                                            )
+                                        } catch (error: Exception) {
+                                            message = error.message
+                                                ?: tr(
+                                                    "تعذر الاتصال بالخادم",
+                                                    "Could not connect to the server"
+                                                )
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    if (busy) {
+                                        tr("جارٍ الاتصال...", "Connecting...")
+                                    } else {
+                                        tr("متابعة", "Continue")
+                                    }
+                                )
+                            }
+
+                            if (mode == "login") {
+                                OutlinedButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = !busy && email.isNotBlank(),
+                                    onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            message = ""
+
+                                            try {
+                                                val payload = JSONObject()
+                                                    .put("email", email.trim())
+
+                                                val raw = MarketAiApi.request(
+                                                    path = "/v1/auth/password-reset/request",
+                                                    method = "POST",
+                                                    payload = payload
+                                                )
+
+                                                val result = runCatching {
+                                                    JSONObject(raw)
+                                                }.getOrNull()
+
+                                                message = result?.firstString(
+                                                    "message",
+                                                    "detail"
+                                                )?.takeIf { it.isNotBlank() }
+                                                    ?: tr(
+                                                        "إذا كان الحساب موجوداً فستصلك تعليمات الاستعادة.",
+                                                        "If the account exists, reset instructions will be sent."
+                                                    )
+                                            } catch (error: Exception) {
+                                                message = error.message
+                                                    ?: tr(
+                                                        "تعذر إرسال طلب الاستعادة",
+                                                        "Could not send reset request"
+                                                    )
+                                            } finally {
+                                                busy = false
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        tr(
+                                            "نسيت كلمة المرور؟",
+                                            "Forgot password?"
+                                        )
+                                    )
+                                }
+                            }
+
+                            OutlinedButton(
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy,
+                                onClick = {
+                                    mode = if (mode == "login") "register" else "login"
+                                    message = ""
+                                }
+                            ) {
+                                Text(
+                                    if (mode == "login") {
+                                        tr("إنشاء حساب جديد", "Create an account")
+                                    } else {
+                                        tr("لدي حساب بالفعل", "I already have an account")
+                                    }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = Color(0xEE111A2B)
+                        ),
+                        shape = RoundedCornerShape(22.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(13.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(
+                                        tr("مساحة العمل", "Workspace"),
+                                        color = Color(0xFF51D6D0)
+                                    )
+                                    Text(
+                                        userName.ifBlank { email },
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        SecureSession.clear(context)
+                                        token = ""
+                                        userName = ""
+                                        businesses.clear()
+                                        selectedBusiness = ""
+                                        output = ""
+                                        message = tr(
+                                            "تم تسجيل الخروج",
+                                            "Signed out"
+                                        )
+                                    }
+                                ) {
+                                    Text(tr("خروج", "Sign out"))
+                                }
+                            }
+
+                            Text(
+                                tr("أنشطتك التجارية", "Your businesses"),
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            if (busy) {
+                                CircularProgressIndicator(
+                                    color = Color(0xFF51D6D0)
+                                )
+                            }
+
+                            if (businesses.isEmpty()) {
+                                Text(
+                                    tr(
+                                        "لا توجد أنشطة معروضة حالياً. أضف نشاطك التجاري من الأسفل.",
+                                        "No businesses are shown yet. Add one below."
+                                    ),
+                                    color = Color(0xFFB7C1D4)
+                                )
+                            }
+
+                            businesses.forEach { item ->
+                                OutlinedButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        selectedBusiness = item.id
+                                        message = ""
+                                    }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            (if (selectedBusiness == item.id) "✓  " else "") +
+                                                item.name,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            listOf(item.industry, item.country)
+                                                .filter { it.isNotBlank() }
+                                                .joinToString(" · "),
+                                            color = Color(0xFFB7C1D4),
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text(
+                                tr("إضافة نشاط تجاري", "Add a business"),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            AppField(
+                                value = businessName,
+                                onValueChange = { businessName = it },
+                                label = tr("اسم النشاط التجاري", "Business name")
+                            )
+
+                            AppField(
+                                value = industry,
+                                onValueChange = { industry = it },
+                                label = tr("المجال أو التخصص", "Industry")
+                            )
+
+                            AppField(
+                                value = country,
+                                onValueChange = { country = it },
+                                label = tr("الدولة", "Country")
+                            )
+
+                            Button(
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy &&
+                                    businessName.isNotBlank() &&
+                                    industry.isNotBlank() &&
+                                    country.isNotBlank(),
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        message = ""
+
+                                        try {
+                                            val payload = JSONObject()
+                                                .put("name", businessName.trim())
+                                                .put("industry", industry.trim())
+                                                .put("country", country.trim())
+                                                .put("preferred_language", language)
+
+                                            MarketAiApi.request(
+                                                path = "/v1/businesses",
+                                                method = "POST",
+                                                token = token,
+                                                payload = payload
+                                            )
+
+                                            businessName = ""
+                                            industry = ""
+                                            country = ""
+
+                                            loadBusinesses()
+
+                                            message = tr(
+                                                "تمت إضافة النشاط بنجاح",
+                                                "Business added successfully"
+                                            )
+                                        } catch (error: Exception) {
+                                            message = error.message
+                                                ?: tr("فشلت إضافة النشاط", "Could not add business")
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text(tr("إضافة النشاط", "Create business"))
+                            }
+                        }
+                    }
+
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = Color(0xEE111A2B)
+                        ),
+                        shape = RoundedCornerShape(22.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(13.dp)
+                        ) {
+                            Text(
+                                tr(
+                                    "استوديو المحتوى بالذكاء الاصطناعي",
+                                    "AI Content Studio"
+                                ),
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            Text(
+                                tr(
+                                    "اختر نشاطاً تجارياً واكتب هدف المنشور.",
+                                    "Choose a business and describe your post objective."
+                                ),
+                                color = Color(0xFFB7C1D4)
+                            )
+
+                            AppField(
+                                value = objective,
+                                onValueChange = { objective = it },
+                                label = tr(
+                                    "ما الهدف من المنشور؟",
+                                    "What is the post objective?"
+                                ),
+                                singleLine = false
+                            )
+
+                            Button(
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy &&
+                                    selectedBusiness.isNotBlank() &&
+                                    objective.trim().length >= 3,
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        output = ""
+                                        message = ""
+
+                                        try {
+                                            val payload = JSONObject()
+                                                .put("business_id", selectedBusiness)
+                                                .put("platform", "instagram")
+                                                .put("objective", objective.trim())
+                                                .put("tone", "professional")
+                                                .put("language", language)
+
+                                            val raw = MarketAiApi.request(
+                                                path = "/v1/ai/content/generate",
+                                                method = "POST",
+                                                token = token,
+                                                payload = payload
+                                            )
+
+                                            output = extractGeneratedText(raw)
+
+                                            if (output.isBlank()) {
+                                                output = raw
+                                            }
+
+                                            message = tr(
+                                                "تم استلام نتيجة التوليد",
+                                                "Generation response received"
+                                            )
+                                        } catch (error: Exception) {
+                                            message = error.message
+                                                ?: tr(
+                                                    "تعذر توليد المحتوى",
+                                                    "Could not generate content"
+                                                )
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    if (busy) {
+                                        tr("جارٍ إنشاء المحتوى...", "Generating...")
+                                    } else {
+                                        tr(
+                                            "إنشاء محتوى Instagram",
+                                            "Generate Instagram content"
+                                        )
+                                    }
+                                )
+                            }
+
+                            if (output.isNotBlank()) {
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = Color(0xFF1B2940)
+                                    ),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text(
+                                        output,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(15.dp),
+                                        color = Color.White,
+                                        lineHeight = 25.sp
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        val clipboard = context.getSystemService(
+                                            android.content.Context.CLIPBOARD_SERVICE
+                                        ) as android.content.ClipboardManager
+
+                                        clipboard.setPrimaryClip(
+                                            android.content.ClipData.newPlainText(
+                                                "MARKET AI",
+                                                output
+                                            )
+                                        )
+
+                                        message = tr(
+                                            "تم نسخ المحتوى",
+                                            "Content copied"
+                                        )
+                                    }
+                                ) {
+                                    Text(tr("نسخ المحتوى", "Copy content"))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (message.isNotBlank()) {
+                    Text(
+                        message,
+                        color = Color(0xFF8FE8DE),
+                        lineHeight = 22.sp
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                Text(
+                    "MARKET AI",
+                    color = Color(0xFF7F8CA5),
+                    fontSize = 11.sp
+                )
+            }
+        }
+    }
+}
+
+/* -------------------- Reusable input -------------------- */
+
+@Composable
+private fun AppField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    password: Boolean = false,
+    singleLine: Boolean = true,
+    keyboardType: KeyboardType = KeyboardType.Text
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = singleLine,
+        minLines = if (singleLine) 1 else 3,
+        visualTransformation = if (password) {
+            PasswordVisualTransformation()
+        } else {
+            VisualTransformation.None
+        },
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (password) KeyboardType.Password else keyboardType
+        )
+    )
 }
