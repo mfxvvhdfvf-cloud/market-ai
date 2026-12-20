@@ -1,0 +1,40 @@
+MARKET AI - Execution status (2026-12-19)
+
+SOURCE AND PACKAGING
+- Continued from the existing MARKET AI worktree; no new project was created.
+- Refreshed the existing delivery archive MARKET_AI_FULL_IMPLEMENTATION_FINAL.zip in place; no second differently named package was created.
+- Removed Python caches, pytest cache, local test databases and TypeScript build cache from the source archive.
+- Reviewed scripts/publish-to-github.sh: fixed repository mfxvvhdfvf-cloud/market-ai and branch market-ai-release; it clones the existing repository, preserves Git history, overlays files without deleting existing files, excludes Git metadata, refuses staged deletions and common secrets/build artifacts, checks the staged diff, and pushes without force.
+- The publisher was syntax-checked with bash -n. It has not been run here because GitHub CLI is not installed in this environment.
+
+LOCAL VERIFICATION
+- Backend pytest: 11 passed.
+- Render Blueprint and both GitHub Actions workflow YAML files parse successfully.
+- Android workflow: runs on every push to market-ai-release and can also be run manually; it builds/verifies a Debug APK and uploads artifact market-ai-android-debug.
+- Render Blueprint: Web and API services are configured for market-ai-release with automatic deploy on commits; environment variables contain no real secrets.
+- npm install exceeded the execution timeout; Web build/typecheck remain unverified.
+- Android SDK, Gradle executable, adb and emulator are unavailable locally; no APK has been built or installed here.
+
+GITHUB
+- No remote branch, source upload, workflow run, or APK artifact is claimed yet.
+- The connected GitHub write route previously returned 403. Run scripts/publish-to-github.sh from the extracted archive on a computer signed in through GitHub CLI as mfxvvhdfvf-cloud.
+
+RENDER
+- No MARKET AI Render resources have been created or deployed. Existing unrelated services were left untouched.
+- No MARKET AI Postgres instance currently exists.
+- Blueprint currently specifies Free plans as a no-cost preview configuration. Render documents that Free Postgres expires 30 days after creation and is deleted after a further 14-day grace period; Free web services also spin down when idle. This is not suitable for permanent production data. A paid database plan or a different durable provider requires explicit cost approval before provisioning.
+
+PRODUCTION CONFIGURATION
+- Required API settings: APP_ENV, DATABASE_URL, JWT_SECRET, WEB_BASE_URL, CORS_ORIGINS, ADMIN_EMAILS.
+- AI generation requires AI_API_KEY, AI_BASE_URL and AI_MODEL.
+- Password reset email requires SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM_EMAIL and SMTP_USE_TLS.
+- Web build requires NEXT_PUBLIC_API_BASE_URL. Android uses Gradle property API_BASE_URL.
+- Signed Release APK requires user-owned signing key material in GitHub Actions secrets and MARKET_AI_RELEASE_ENABLED=true. Debug APK requires no signing secrets.
+- Billing provider and social OAuth callback/token exchange remain incomplete; their settings are placeholders, not working integrations.
+
+NOT YET VERIFIED OR DEPLOYED
+- GitHub push, Actions runs and downloadable APK artifact.
+- Web production build and browser end-to-end tests.
+- Android Gradle build, install/launch and live API integration.
+- Render deployment, persistent production PostgreSQL migrations and live API tests.
+- SMTP delivery and live AI generation with real provider credentials.
